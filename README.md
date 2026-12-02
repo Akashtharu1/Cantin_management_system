@@ -105,3 +105,9 @@ Access the application via Nginx at `http://localhost`.
 | **Faculty** | Dr. Priya Rao (ECE) | `priyarao@bmsit.in` |
 | **Kitchen Staff** | Chef Rajesh Kumar | `chef.rajesh@bmsit.in` |
 | **Admin** | Suresh Hegde (Manager) | `canteen.manager@bmsit.in` |
+
+## Contributors
+
+- Akash Singh
+- Akash S
+- Aaryan Yadav
