@@ -47,12 +47,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
       NODE_ENV: production
       PORT: 3000
-      DATABASE_URL: postgresql://canteen_user:canteen_secure_pass_2026@postgres:5432/canteen_db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-canteen_user}:${POSTGRES_PASSWORD:-canteen_secure_pass_2026}@postgres:5432/${POSTGRES_DB:-canteen_db}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-bmsit_super_secret_jwt_key_2026}
     expose:
       - "3000"
 

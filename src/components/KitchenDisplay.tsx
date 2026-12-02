@@ -115,7 +115,7 @@ export const KitchenDisplay: React.FC = () => {
 
                   <div className="py-2 text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {order.customerName}
+                      {(order as any).user?.fullName ?? (order as any).customerName ?? 'Guest'}
                     </span>
                   </div>
 
@@ -124,7 +124,7 @@ export const KitchenDisplay: React.FC = () => {
                     {order.items.map((item, idx) => (
                       <div key={idx} className="flex justify-between items-center">
                         <span className="font-bold text-slate-900 dark:text-slate-100">
-                          {item.quantity}× {item.name}
+                          {item.quantity}× {(item as any).menuItem?.name ?? (item as any).name}
                         </span>
                         <span className="text-[11px] text-slate-400 font-mono tabular-nums">
                           ₹{item.subtotal}
@@ -193,7 +193,7 @@ export const KitchenDisplay: React.FC = () => {
 
                   <div className="py-2 text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {order.customerName}
+                      {(order as any).user?.fullName ?? (order as any).customerName ?? 'Guest'}
                     </span>
                   </div>
 
@@ -201,7 +201,7 @@ export const KitchenDisplay: React.FC = () => {
                     {order.items.map((item, idx) => (
                       <div key={idx} className="flex justify-between items-center">
                         <span className="font-bold text-slate-900 dark:text-slate-100">
-                          {item.quantity}× {item.name}
+                          {item.quantity}× {(item as any).menuItem?.name ?? (item as any).name}
                         </span>
                       </div>
                     ))}
@@ -262,7 +262,7 @@ export const KitchenDisplay: React.FC = () => {
 
                   <div className="py-2 text-xs">
                     <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                      {order.customerName}
+                      {(order as any).user?.fullName ?? (order as any).customerName ?? 'Guest'}
                     </span>
                     <span className="text-[11px] text-slate-500">
                       Slot: {order.pickupSlotLabel}
@@ -272,7 +272,7 @@ export const KitchenDisplay: React.FC = () => {
                   <div className="space-y-1 py-1.5 border-t border-slate-100 dark:border-slate-700/60 text-xs">
                     {order.items.map((item, idx) => (
                       <div key={idx} className="text-slate-700 dark:text-slate-300">
-                        {item.quantity}× {item.name}
+                        {item.quantity}× {(item as any).menuItem?.name ?? (item as any).name}
                       </div>
                     ))}
                   </div>
@@ -324,7 +324,7 @@ export const KitchenDisplay: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1 truncate">
-                    {order.customerName} · {order.items.length} items (₹{order.totalAmount})
+                    {(order as any).user?.fullName ?? (order as any).customerName ?? 'Guest'} · {order.items.length} items (₹{order.totalAmount})
                   </div>
                 </div>
               ))

@@ -7,18 +7,20 @@ import {
   Order,
   CartItem,
   RealtimeEventPayload,
-  OrderStatus
+  OrderStatus,
 } from '../types';
 import { ApiService } from '../services/api';
 import { audioService } from '../utils/audio';
 
 interface AppContextType {
-  currentUser: User;
-  setCurrentUser: (user: User) => void;
+  // Auth
+  isAuthenticated: boolean;
+  currentUser: User | null;
+  login: (user: User) => void;
+  logout: () => void;
+
+  // Role
   activeRole: UserRole;
-  setActiveRole: (role: UserRole) => void;
-  personas: User[];
-  selectPersona: (persona: User) => void;
 
   // View Navigation
   currentView: 'home' | 'menu' | 'track' | 'kds' | 'public' | 'admin' | 'history';
@@ -59,32 +61,23 @@ interface AppContextType {
   setSoundEnabled: (enabled: boolean) => void;
   isDarkMode: boolean;
   toggleDarkMode: () => void;
-  
-  // Toast notifications
+
+  // Toast
   toastMessage: string | null;
   showToast: (msg: string) => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const DEFAULT_USER: User = {
-  id: 'usr-student-01',
-  fullName: 'Aarav Sharma',
-  email: '1by23is017@bmsit.in',
-  role: 'STUDENT',
-  department: 'Computer Science & Engineering',
-  phoneNumber: '+91 98450 12345',
-  createdAt: new Date().toISOString(),
-};
-
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User>(DEFAULT_USER);
-  const [activeRole, setActiveRole] = useState<UserRole>('STUDENT');
-  const [personas, setPersonas] = useState<User[]>([]);
-  const [currentView, setCurrentView] = useState<'home' | 'menu' | 'track' | 'kds' | 'public' | 'admin' | 'history'>('home');
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [currentView, setCurrentView] = useState<
+    'home' | 'menu' | 'track' | 'kds' | 'public' | 'admin' | 'history'
+  >('home');
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
-  const [isLoadingMenu, setIsLoadingMenu] = useState<boolean>(true);
+  const [isLoadingMenu, setIsLoadingMenu] = useState<boolean>(false);
   const [pickupSlots, setPickupSlots] = useState<PickupSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<PickupSlot | null>(null);
 
@@ -109,16 +102,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Sync cart to localStorage
+  // ── Derived role ───────────────────────────────────────────────────────
+  const activeRole: UserRole = currentUser?.role ?? 'STUDENT';
+
+  // ── Persist cart ───────────────────────────────────────────────────────
   useEffect(() => {
     try {
       localStorage.setItem('bmsit_canteen_cart', JSON.stringify(cart));
-    } catch (e) {
-      console.warn('Cart persistence error:', e);
-    }
+    } catch {}
   }, [cart]);
 
-  // Load initial data
+  // ── Restore session from stored token on mount ─────────────────────────
+  useEffect(() => {
+    const token = ApiService.getToken();
+    if (!token) return;
+    ApiService.getMe()
+      .then((user) => {
+        setCurrentUser(user);
+        setIsAuthenticated(true);
+        // Route staff directly to their view
+        if (user.role === 'KITCHEN') setCurrentView('kds');
+        else if (user.role === 'ADMIN') setCurrentView('admin');
+      })
+      .catch(() => {
+        // Token expired/invalid — clear it
+        ApiService.clearToken();
+      });
+  }, []);
+
+  // ── Load data once authenticated ───────────────────────────────────────
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    refreshMenu();
+    refreshSlots();
+    refreshOrders();
+  }, [isAuthenticated]);
+
+  // ── Auth actions ───────────────────────────────────────────────────────
+  const login = (user: User) => {
+    setCurrentUser(user);
+    setIsAuthenticated(true);
+    if (user.role === 'KITCHEN') setCurrentView('kds');
+    else if (user.role === 'ADMIN') setCurrentView('admin');
+    else setCurrentView('home');
+  };
+
+  const logout = () => {
+    ApiService.logout();
+    setCurrentUser(null);
+    setIsAuthenticated(false);
+    setOrders([]);
+    setCart([]);
+    setCurrentView('home');
+  };
+
+  // ── Data fetchers ──────────────────────────────────────────────────────
   const refreshMenu = async () => {
     try {
       setIsLoadingMenu(true);
@@ -135,9 +173,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const slots = await ApiService.getSlots();
       setPickupSlots(slots);
-      // Auto select first available slot if none selected
       if (!selectedSlot && slots.length > 0) {
-        const available = slots.find(s => s.reservedCount < s.capacity) || slots[0];
+        const available = slots.find((s) => s.reservedCount < s.capacity) || slots[0];
         setSelectedSlot(available);
       }
     } catch (err) {
@@ -147,11 +184,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const refreshOrders = async () => {
     try {
-      const allOrders = await ApiService.getOrders();
+      const role = currentUser?.role;
+      // Staff get all orders; students/faculty get only their own
+      const allOrders =
+        role === 'KITCHEN' || role === 'ADMIN'
+          ? await ApiService.getOrders()
+          : await ApiService.getMyOrders();
       setOrders(allOrders);
-      // If we have an active tracked order, keep it synced
       if (activeTrackedOrder) {
-        const updated = allOrders.find(o => o.id === activeTrackedOrder.id);
+        const updated = allOrders.find((o) => o.id === activeTrackedOrder.id);
         if (updated) setActiveTrackedOrder(updated);
       }
     } catch (err) {
@@ -159,88 +200,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  // ── SSE real-time events ───────────────────────────────────────────────
   useEffect(() => {
-    refreshMenu();
-    refreshSlots();
-    refreshOrders();
+    if (!isAuthenticated) return;
 
-    ApiService.getPersonas()
-      .then(p => {
-        setPersonas(p);
-        if (p.length > 0) {
-          setCurrentUser(p[0]);
-          setActiveRole(p[0].role);
-        }
-      })
-      .catch(console.error);
-  }, []);
-
-  // Real-time Event Stream Listener
-  useEffect(() => {
     const unsubscribe = ApiService.subscribeToEvents((event: RealtimeEventPayload) => {
       if (event.type === 'order:created') {
         const newOrder: Order = event.data;
-        setOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
-        if (soundEnabled) {
-          audioService.playNewOrderDing();
-        }
-        showToast(`New Order ${newOrder.tokenNumber} placed for ${newOrder.pickupSlotLabel}!`);
+        // Staff see all new orders; students only see their own
+        setOrders((prev) => {
+          const isStaff = currentUser?.role === 'KITCHEN' || currentUser?.role === 'ADMIN';
+          if (!isStaff && newOrder.userId !== currentUser?.id) return prev;
+          return [newOrder, ...prev.filter((o) => o.id !== newOrder.id)];
+        });
+        if (soundEnabled) audioService.playNewOrderDing();
+        showToast(`New Order ${newOrder.tokenNumber} placed!`);
       } else if (event.type === 'order:status_updated') {
         const { orderId, orderStatus, tokenNumber } = event.data;
-        setOrders(prev =>
-          prev.map(o => (o.id === orderId ? { ...o, orderStatus, updatedAt: event.timestamp } : o))
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId ? { ...o, orderStatus, updatedAt: event.timestamp } : o
+          )
         );
-
-        setActiveTrackedOrder(prev => {
+        setActiveTrackedOrder((prev) => {
           if (prev && prev.id === orderId) {
             return { ...prev, orderStatus, updatedAt: event.timestamp };
           }
           return prev;
         });
-
         if (orderStatus === 'READY') {
-          if (soundEnabled) {
-            audioService.playOrderReadyChime();
-          }
-          showToast(`🔔 Token ${tokenNumber} is READY for pickup at the counter!`);
+          if (soundEnabled) audioService.playOrderReadyChime();
+          showToast(`🔔 Token ${tokenNumber} is READY for pickup!`);
         } else if (orderStatus === 'PREPARING') {
-          showToast(`👨‍🍳 Token ${tokenNumber} is now being prepared in the kitchen.`);
+          showToast(`👨‍🍳 Token ${tokenNumber} is now being prepared.`);
         }
       } else if (event.type === 'slot:updated') {
         const updatedSlot: PickupSlot = event.data;
-        setPickupSlots(prev => prev.map(s => (s.id === updatedSlot.id ? updatedSlot : s)));
+        setPickupSlots((prev) => prev.map((s) => (s.id === updatedSlot.id ? updatedSlot : s)));
       } else if (event.type === 'menu:updated') {
         refreshMenu();
       }
     });
 
     return () => unsubscribe();
-  }, [soundEnabled, activeTrackedOrder]);
+  }, [isAuthenticated, soundEnabled]);
 
-  // Persona switching
-  const selectPersona = (persona: User) => {
-    setCurrentUser(persona);
-    setActiveRole(persona.role);
-    if (persona.role === 'KITCHEN') {
-      setCurrentView('kds');
-    } else if (persona.role === 'ADMIN') {
-      setCurrentView('admin');
-    } else {
-      setCurrentView('home');
-    }
-    showToast(`Switched to ${persona.fullName} (${persona.role})`);
-  };
-
-  // Cart operations
+  // ── Cart operations ────────────────────────────────────────────────────
   const addToCart = (item: MenuItem) => {
     if (!item.isAvailable || item.stockQuantity <= 0) {
       showToast(`${item.name} is currently out of stock`);
       return;
     }
-    setCart(prev => {
-      const existing = prev.find(i => i.menuItem.id === item.id);
+    setCart((prev) => {
+      const existing = prev.find((i) => i.menuItem.id === item.id);
       if (existing) {
-        return prev.map(i =>
+        return prev.map((i) =>
           i.menuItem.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
         );
       }
@@ -250,49 +264,48 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const removeFromCart = (itemId: string) => {
-    setCart(prev => prev.filter(i => i.menuItem.id !== itemId));
+    setCart((prev) => prev.filter((i) => i.menuItem.id !== itemId));
   };
 
   const updateQuantity = (itemId: string, delta: number) => {
-    setCart(prev => {
-      return prev
-        .map(i => {
+    setCart((prev) =>
+      prev
+        .map((i) => {
           if (i.menuItem.id === itemId) {
             const newQ = i.quantity + delta;
             return newQ > 0 ? { ...i, quantity: newQ } : null;
           }
           return i;
         })
-        .filter(Boolean) as CartItem[];
-    });
+        .filter(Boolean) as CartItem[]
+    );
   };
 
   const clearCart = () => setCart([]);
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.menuItem.price * item.quantity, 0);
-  const cartTax = Number((cartSubtotal * 0.05).toFixed(2)); // 5% GST
+  const cartTax = Number((cartSubtotal * 0.05).toFixed(2));
   const cartTotal = Number((cartSubtotal + cartTax).toFixed(2));
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
-  const myOrders = orders.filter(o => o.userId === currentUser.id);
+  const myOrders =
+    activeRole === 'KITCHEN' || activeRole === 'ADMIN'
+      ? orders
+      : orders.filter((o) => o.userId === currentUser?.id);
 
   const updateOrderStatus = async (orderId: string, status: OrderStatus) => {
     try {
       const updated = await ApiService.updateOrderStatus(orderId, status);
-      setOrders(prev => prev.map(o => (o.id === orderId ? updated : o)));
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
     } catch (err: any) {
       showToast(err.message || 'Failed to update order');
     }
   };
 
   const toggleDarkMode = () => {
-    setIsDarkMode(prev => {
+    setIsDarkMode((prev) => {
       const next = !prev;
-      if (next) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
+      document.documentElement.classList.toggle('dark', next);
       return next;
     });
   };
@@ -300,12 +313,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   return (
     <AppContext.Provider
       value={{
+        isAuthenticated,
         currentUser,
-        setCurrentUser,
+        login,
+        logout,
         activeRole,
-        setActiveRole,
-        personas,
-        selectPersona,
         currentView,
         setCurrentView,
         menuItems,

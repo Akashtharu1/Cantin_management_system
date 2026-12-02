@@ -2,7 +2,29 @@ import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { canteenStore } from './src/server/store.js';
+import cors from 'cors';
+import helmet from 'helmet';
+import 'dotenv/config';
+
+// Route modules (Prisma-backed)
+import { authRouter } from './src/server/routes/auth.js';
+import { menuRouter } from './src/server/routes/menu.js';
+import { ordersRouter } from './src/server/routes/orders.js';
+import { slotsRouter } from './src/server/routes/slots.js';
+import { paymentsRouter } from './src/server/routes/payments.js';
+import { adminRouter } from './src/server/routes/admin.js';
+import { eventsRouter } from './src/server/routes/events.js';
+import { notificationsRouter } from './src/server/routes/notifications.js';
+
+// Middleware
+import { apiLimiter, authLimiter, orderLimiter } from './src/server/middleware/rateLimiter.js';
+import { errorHandler } from './src/server/middleware/errorHandler.js';
+
+// Prisma DB (ensure connection on startup)
+import { prisma } from './src/server/db.js';
+
+// Token reset cron
+import { redisService } from './src/server/services/redisService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,258 +32,72 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const PORT = parseInt(process.env.PORT || '3000', 10);
+  const isDev = process.env.NODE_ENV !== 'production';
 
-  app.use(express.json());
+  // ── Security & parsing middleware ──────────────────────────────────────
+  app.use(
+    helmet({
+      // Allow inline scripts/styles for Vite HMR in dev; tighten in prod
+      contentSecurityPolicy: isDev ? false : undefined,
+    }),
+  );
 
-  // SSE Real-Time Event Stream
-  app.get('/api/events/stream', (req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.flushHeaders();
+  app.use(
+    cors({
+      origin: process.env.APP_URL || '*',
+      credentials: true,
+    }),
+  );
 
-    // Initial ping
-    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+  app.use(express.json({ limit: '10mb' }));
+  app.use(express.urlencoded({ extended: true }));
 
-    const unsubscribe = canteenStore.subscribeEvents((event) => {
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
-    });
+  // Serve uploaded images
+  app.use('/uploads', express.static(path.join(__dirname, 'public/uploads')));
 
-    const keepAlive = setInterval(() => {
-      res.write(': keep-alive\n\n');
-    }, 20000);
-
-    req.on('close', () => {
-      clearInterval(keepAlive);
-      unsubscribe();
-    });
-  });
-
-  // --- AUTHENTICATION & DEMO PERSONAS ---
-  app.get('/api/auth/personas', (_req: Request, res: Response) => {
-    res.json({ success: true, data: canteenStore.users });
-  });
-
-  app.post('/api/auth/login', (req: Request, res: Response) => {
-    const { email } = req.body;
-    const user = canteenStore.users.find(u => u.email.toLowerCase() === (email || '').toLowerCase());
-    if (!user) {
-      // Auto-register student if new BMSIT email provided
-      const newUser = {
-        id: `usr-${Date.now()}`,
-        fullName: req.body.fullName || email.split('@')[0],
-        email,
-        role: (req.body.role || 'STUDENT') as any,
-        department: req.body.department || 'BMSIT Department',
-        phoneNumber: req.body.phoneNumber || '+91 98000 00000',
-        createdAt: new Date().toISOString(),
-      };
-      canteenStore.users.push(newUser);
-      return res.json({ success: true, data: newUser, token: `jwt-bmsit-${newUser.id}` });
-    }
-    return res.json({ success: true, data: user, token: `jwt-bmsit-${user.id}` });
-  });
-
-  app.post('/api/auth/register', (req: Request, res: Response) => {
-    const { fullName, email, role, department, phoneNumber } = req.body;
-    if (!fullName || !email) {
-      return res.status(400).json({ success: false, error: 'Full name and email are required.' });
-    }
-    const existing = canteenStore.users.find(u => u.email.toLowerCase() === email.toLowerCase());
-    if (existing) {
-      return res.json({ success: true, data: existing, token: `jwt-bmsit-${existing.id}` });
-    }
-    const newUser = {
-      id: `usr-${Date.now()}`,
-      fullName,
-      email,
-      role: (role || 'STUDENT') as any,
-      department: department || 'BMSIT Campus',
-      phoneNumber: phoneNumber || '+91 98000 00000',
-      createdAt: new Date().toISOString(),
-    };
-    canteenStore.users.push(newUser);
-    return res.status(201).json({ success: true, data: newUser, token: `jwt-bmsit-${newUser.id}` });
-  });
-
-  app.get('/api/auth/me', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) {
-      return res.json({ success: true, data: canteenStore.users[0] });
-    }
-    const userId = authHeader.replace('Bearer jwt-bmsit-', '');
-    const user = canteenStore.users.find(u => u.id === userId) || canteenStore.users[0];
-    res.json({ success: true, data: user });
-  });
-
-  // --- MENU ITEMS ---
-  app.get('/api/menu', (_req: Request, res: Response) => {
-    res.json({ success: true, data: canteenStore.menuItems });
-  });
-
-  app.get('/api/menu/:id', (req: Request, res: Response) => {
-    const item = canteenStore.menuItems.find(m => m.id === req.params.id);
-    if (!item) return res.status(404).json({ success: false, error: 'Item not found' });
-    res.json({ success: true, data: item });
-  });
-
-  app.post('/api/menu', (req: Request, res: Response) => {
-    try {
-      const item = canteenStore.addMenuItem(req.body);
-      res.status(201).json({ success: true, data: item });
-    } catch (e: any) {
-      res.status(400).json({ success: false, error: e.message });
-    }
-  });
-
-  app.put('/api/menu/:id', (req: Request, res: Response) => {
-    try {
-      const item = canteenStore.updateMenuItem(req.params.id, req.body);
-      res.json({ success: true, data: item });
-    } catch (e: any) {
-      res.status(400).json({ success: false, error: e.message });
-    }
-  });
-
-  app.delete('/api/menu/:id', (req: Request, res: Response) => {
-    const deleted = canteenStore.deleteMenuItem(req.params.id);
-    if (deleted) res.json({ success: true, message: 'Item deleted' });
-    else res.status(404).json({ success: false, error: 'Item not found' });
-  });
-
-  app.patch('/api/menu/:id/availability', (req: Request, res: Response) => {
-    try {
-      const item = canteenStore.toggleMenuAvailability(req.params.id);
-      res.json({ success: true, data: item });
-    } catch (e: any) {
-      res.status(400).json({ success: false, error: e.message });
-    }
-  });
-
-  // --- PICKUP SLOTS ---
-  app.get('/api/slots', (_req: Request, res: Response) => {
-    res.json({ success: true, data: canteenStore.pickupSlots });
-  });
-
-  app.get('/api/slots/availability', (_req: Request, res: Response) => {
-    const availability = canteenStore.pickupSlots.map(s => ({
-      id: s.id,
-      displayLabel: s.displayLabel,
-      capacity: s.capacity,
-      reservedCount: s.reservedCount,
-      availableSlots: Math.max(0, s.capacity - s.reservedCount),
-      isAvailable: s.reservedCount < s.capacity,
-    }));
-    res.json({ success: true, data: availability });
-  });
-
-  // --- ORDERS & TOKENS ---
-  app.get('/api/orders', (req: Request, res: Response) => {
-    const { status, role, userId } = req.query;
-    let orders = [...canteenStore.orders];
-
-    if (userId && typeof userId === 'string') {
-      orders = orders.filter(o => o.userId === userId);
-    }
-    if (status && typeof status === 'string') {
-      orders = orders.filter(o => o.orderStatus === status);
-    }
-
-    res.json({ success: true, data: orders });
-  });
-
-  app.get('/api/orders/my-orders', (req: Request, res: Response) => {
-    const userId = (req.query.userId as string) || 'usr-student-01';
-    const myOrders = canteenStore.orders.filter(o => o.userId === userId);
-    res.json({ success: true, data: myOrders });
-  });
-
-  app.get('/api/orders/:id', (req: Request, res: Response) => {
-    const order = canteenStore.orders.find(o => o.id === req.params.id);
-    if (!order) return res.status(404).json({ success: false, error: 'Order not found' });
-    res.json({ success: true, data: order });
-  });
-
-  app.post('/api/orders', (req: Request, res: Response) => {
-    try {
-      const order = canteenStore.createOrder(req.body);
-      res.status(201).json({ success: true, data: order });
-    } catch (e: any) {
-      res.status(400).json({ success: false, error: e.message });
-    }
-  });
-
-  app.patch('/api/orders/:id/status', (req: Request, res: Response) => {
-    const { status } = req.body;
-    if (!status) return res.status(400).json({ success: false, error: 'Status is required' });
-    try {
-      const order = canteenStore.updateOrderStatus(req.params.id, status);
-      res.json({ success: true, data: order });
-    } catch (e: any) {
-      res.status(400).json({ success: false, error: e.message });
-    }
-  });
-
-  // --- PAYMENTS & UPI SIMULATOR ---
-  app.post('/api/payments/create', (req: Request, res: Response) => {
-    const { amount, orderRef } = req.body;
-    const transactionId = `BMSIT-UPI-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const upiUri = `upi://pay?pa=bmsitcanteen@upi&pn=BMSIT%20Campus%20Canteen&am=${amount}&cu=INR&tn=${orderRef || 'CanteenFood'}`;
-
-    res.json({
-      success: true,
-      data: {
-        transactionId,
-        upiUri,
-        amount,
-        merchantName: 'BMSIT Campus Canteen',
-        expiresInSeconds: 300,
-      },
-    });
-  });
-
-  app.post('/api/payments/verify', (req: Request, res: Response) => {
-    const { transactionId } = req.body;
-    // Verify mock UPI signature
-    res.json({
-      success: true,
-      verified: true,
-      transactionId,
-      status: 'SUCCESS',
-      verifiedAt: new Date().toISOString(),
-    });
-  });
-
-  // --- ADMIN ANALYTICS & DASHBOARD ---
-  app.get('/api/admin/dashboard', (_req: Request, res: Response) => {
-    const analytics = canteenStore.getAnalytics();
-    res.json({ success: true, data: analytics });
-  });
-
-  app.get('/api/admin/inventory', (_req: Request, res: Response) => {
-    res.json({
-      success: true,
-      data: {
-        items: canteenStore.menuItems.map(m => ({
-          id: m.id,
-          name: m.name,
-          category: m.category,
-          stockQuantity: m.stockQuantity,
-          isAvailable: m.isAvailable,
-          price: m.price,
-        })),
-        logs: canteenStore.inventoryLogs.slice(0, 30),
-      },
-    });
-  });
-
+  // ── Health check (no rate limit, no auth) ─────────────────────────────
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'BMSIT Canteen Engine', uptime: process.uptime() });
+    res.json({
+      status: 'ok',
+      service: 'BMSIT Canteen Engine',
+      uptime: process.uptime(),
+      database: 'prisma',
+    });
   });
 
-  // Mount Vite development middlewares or production static build
-  if (process.env.NODE_ENV !== 'production') {
+  // ── API Rate limiting ──────────────────────────────────────────────────
+  app.use('/api', apiLimiter);
+
+  // ── API Routes ─────────────────────────────────────────────────────────
+  // Auth — stricter rate limit on login/register
+  app.use('/api/auth', authLimiter, authRouter);
+
+  // SSE events stream (no auth required — clients subscribe anonymously)
+  app.use('/api/events', eventsRouter);
+
+  // Menu — public reads, admin writes
+  app.use('/api/menu', menuRouter);
+
+  // Pickup slots — public reads, admin writes
+  app.use('/api/slots', slotsRouter);
+
+  // Orders — authenticated; order creation gets its own rate limit
+  app.use('/api/orders', orderLimiter, ordersRouter);
+
+  // Payments
+  app.use('/api/payments', paymentsRouter);
+
+  // Admin dashboard & inventory
+  app.use('/api/admin', adminRouter);
+
+  // Push notifications
+  app.use('/api/notifications', notificationsRouter);
+
+  // ── Global error handler ───────────────────────────────────────────────
+  app.use(errorHandler);
+
+  // ── Frontend (Vite dev or production static) ───────────────────────────
+  if (isDev) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -274,12 +110,45 @@ async function startServer() {
     });
   }
 
+  // ── Daily token counter reset at midnight ─────────────────────────────
+  scheduleMidnightReset();
+
+  // ── Start listening ────────────────────────────────────────────────────
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`BMSIT Canteen Pre-Order System server active on http://0.0.0.0:${PORT}`);
+    console.log(`\n🍽️  BMSIT Canteen Pre-Order System`);
+    console.log(`   Server  → http://0.0.0.0:${PORT}`);
+    console.log(`   Mode    → ${isDev ? 'development' : 'production'}`);
+    console.log(`   DB      → Prisma / PostgreSQL\n`);
   });
 }
 
-startServer().catch(err => {
+/**
+ * Schedules a midnight reset of the daily token counter.
+ * Calculates ms until next midnight and sets a recurring 24-hour interval.
+ */
+function scheduleMidnightReset() {
+  const now = new Date();
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0); // next midnight
+  const msUntilMidnight = midnight.getTime() - now.getTime();
+
+  setTimeout(async () => {
+    await redisService.resetDailyTokens();
+    console.log('[cron] Daily token counter reset at midnight.');
+
+    // Reset every 24 hours from now on
+    setInterval(async () => {
+      await redisService.resetDailyTokens();
+      console.log('[cron] Daily token counter reset.');
+    }, 24 * 60 * 60 * 1000);
+  }, msUntilMidnight);
+
+  console.log(
+    `[cron] Token counter reset scheduled — ${Math.round(msUntilMidnight / 60000)} minutes until midnight.`,
+  );
+}
+
+startServer().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
 });

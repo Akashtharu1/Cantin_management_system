@@ -1,7 +1,7 @@
 // Prisma Schema for College Canteen Pre-Order System (PostgreSQL)
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
   url      = env("DATABASE_URL")
 }
 
@@ -41,30 +41,34 @@ enum PaymentStatus {
   PENDING
   COMPLETED
   FAILED
+  REFUNDED
 }
 
 enum PaymentGateway {
   UPI_QR
   RAZORPAY_SANDBOX
+  CAMPUS_WALLET
 }
 
 enum InventoryChangeType {
   RESTOCK
   DEDUCTION
   ADJUSTMENT
+  CANCELLATION_RESTORE
 }
 
 model User {
-  id           String    @id @default(uuid())
-  fullName     String
-  email        String    @unique
-  passwordHash String?
-  phoneNumber  String?
-  role         Role      @default(STUDENT)
-  department   String?
-  orders       Order[]
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id                String            @id @default(uuid())
+  fullName          String
+  email             String            @unique
+  passwordHash      String?
+  phoneNumber       String?
+  role              Role              @default(STUDENT)
+  department        String?
+  orders            Order[]
+  pushSubscription  PushSubscription?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 
   @@index([email])
   @@index([role])
@@ -82,6 +86,9 @@ model MenuItem {
   stockQuantity   Int            @default(50)
   isAvailable     Boolean        @default(true)
   isFeatured      Boolean        @default(false)
+  rating          Float?
+  mealWindow      String?        // e.g. "BREAKFAST", "LUNCH", "EVENING", "ALL_DAY"
+  allergens       String         @default("[]") // JSON array stored as string for SQLite
   orderItems      OrderItem[]
   inventoryLogs   InventoryLog[]
   createdAt       DateTime       @default(now())
@@ -93,6 +100,7 @@ model MenuItem {
 
 model PickupSlot {
   id            String   @id @default(uuid())
+  date          String?  // ISO date string (YYYY-MM-DD), null means recurring
   startTime     String
   endTime       String
   displayLabel  String
@@ -120,6 +128,9 @@ model Order {
   paymentMethod   String        @default("UPI_QR")
   transactionId   String?
   customerNotes   String?
+  pickupOTP       String?       // 4-digit OTP for counter verification
+  cancelledAt     DateTime?
+  cancelReason    String?
   items           OrderItem[]
   payments        Payment[]
   createdAt       DateTime      @default(now())
@@ -172,4 +183,17 @@ model InventoryLog {
 
   @@index([menuItemId])
   @@index([createdAt])
+}
+
+model PushSubscription {
+  id         String   @id @default(uuid())
+  userId     String   @unique
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint   String
+  p256dh     String
+  auth       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
 }

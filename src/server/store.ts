@@ -709,10 +709,13 @@ class CanteenStore {
 
     return {
       totalOrders: totalOrders + 160,
+      revenue: Math.round(todayRevenue) + 14200,
       todayRevenue: Math.round(todayRevenue) + 14200,
       monthlyRevenue: 384500,
       pendingOrders,
       completedOrders: completedOrders + 155,
+      cancelledOrders: 12,
+      avgPrepTime: 8,
       hourlyTrends,
       categoryBreakdown,
       topDishes: topDishes.length > 0 ? topDishes : [

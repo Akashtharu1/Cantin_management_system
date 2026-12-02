@@ -75,10 +75,27 @@ export const CartDrawer: React.FC = () => {
 
     try {
       setIsCheckingOut(true);
-      const res = await ApiService.createUpiPayment(cartTotal, `BMSIT-${currentUser.fullName.split(' ')[0]}`);
+
+      // 1. Create the order first
+      const createdOrder = await ApiService.createOrder({
+        pickupSlotId: selectedSlot.id,
+        customerNotes,
+        paymentMethod: 'UPI_QR',
+        items: cart.map((i) => ({
+          menuItemId: i.menuItem.id,
+          quantity: i.quantity,
+        })),
+      });
+
+      // 2. Create payment record for the order
+      const res = await ApiService.createUpiPayment(createdOrder.id, cartTotal);
       setTransactionRef(res.transactionId);
+      setGeneratedToken(createdOrder.tokenNumber);
       setQrCountdown(300);
       setPaymentStep('UPI_QR');
+
+      // Store order for tracking after success
+      setActiveTrackedOrder(createdOrder);
     } catch (err: any) {
       showToast(err.message || 'Failed to initialize payment');
     } finally {
@@ -90,37 +107,8 @@ export const CartDrawer: React.FC = () => {
     try {
       setPaymentStep('CONFIRMING');
 
-      // 1. Verify payment on backend
+      // Verify payment on backend
       await ApiService.verifyPayment(transactionRef);
-
-      // 2. Submit order to backend
-      const orderPayload = {
-        userId: currentUser.id,
-        customerName: currentUser.fullName,
-        customerEmail: currentUser.email,
-        customerPhone: currentUser.phoneNumber || '+91 98450 12345',
-        pickupSlotId: selectedSlot?.id || 'slot-3',
-        pickupSlotLabel: selectedSlot?.displayLabel || '12:15 PM – 12:30 PM',
-        subtotal: cartSubtotal,
-        tax: cartTax,
-        totalAmount: cartTotal,
-        paymentMethod: 'UPI_QR',
-        transactionId: transactionRef,
-        customerNotes,
-        items: cart.map((i) => ({
-          menuItemId: i.menuItem.id,
-          name: i.menuItem.name,
-          quantity: i.quantity,
-          unitPrice: i.menuItem.price,
-          subtotal: i.menuItem.price * i.quantity,
-          foodType: i.menuItem.foodType,
-          imageUrl: i.menuItem.imageUrl,
-        })),
-      };
-
-      const createdOrder = await ApiService.createOrder(orderPayload as any);
-      setGeneratedToken(createdOrder.tokenNumber);
-      setPaymentStep('SUCCESS');
 
       // Trigger celebration confetti
       try {
@@ -133,9 +121,10 @@ export const CartDrawer: React.FC = () => {
         // Confetti optional
       }
 
+      setPaymentStep('SUCCESS');
+
       // Clear cart
       clearCart();
-      setActiveTrackedOrder(createdOrder);
     } catch (err: any) {
       setPaymentStep('UPI_QR');
       showToast(err.message || 'Payment simulation failed. Please try again.');
